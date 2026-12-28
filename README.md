@@ -1,180 +1,196 @@
-# Math Tutor Live
+<p align="center">
+  <img src="docs/assets/hero-banner.svg" alt="Math Tutor Live — Voice + stylus math tutor powered by GPT-Live" width="100%" />
+</p>
 
-Voice + handwriting tutor for relearning linear algebra, calculus, probability, optimization, and quantum mechanics. Write on a stylus board, talk to GPT-Live, and read step-by-step derivations as typeset LaTeX in a split pane.
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-d9a441?style=flat-square" alt="MIT license" /></a>
+  <img src="https://img.shields.io/badge/node-%3E%3D20-3d5a40?style=flat-square" alt="Node.js 20+" />
+  <img src="https://img.shields.io/badge/TypeScript-3178c6?style=flat-square&logo=typescript&logoColor=white" alt="TypeScript" />
+  <img src="https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white" alt="React 19" />
+  <img src="https://img.shields.io/badge/Vite-8-646cff?style=flat-square&logo=vite&logoColor=white" alt="Vite 8" />
+  <img src="https://img.shields.io/badge/KaTeX-derivations-1b2430?style=flat-square" alt="KaTeX" />
+</p>
 
-The canvas is a **custom MIT-licensed board** (Pointer Events, pressure, palm rejection). tldraw is not used: its SDK needs a license key for production, including personal production use.
+<p align="center">
+  Write a derivation by hand. Talk it through. Let the tutor point, pose the next blank, and plot the wavefunction.
+</p>
 
-## What you get
+---
 
-- Left: freehand stylus canvas (pen, eraser, pages). Palm rejection prefers the pen and ignores touch while the pen is down.
-- Right: KaTeX derivations, live transcript, textbook upload, saved sessions.
-- Voice: OpenAI **GPT-Live-1.2** (`gpt-live-1.2`) over WebRTC. The board is shared as canvas video so the model can see your writing.
-- Hard steps: GPT-Live drives the app through function tools, not only spoken notes. Derivations still go through OpenRouter.
-- Teaching style: Socratic. Point at the student's line, pose a blank step, wait, hint only when stuck, demo-then-redo, and open a plot when a picture helps. Full solution stays locked until an attempt.
-- Local sessions in the browser (IndexedDB). Textbook PDFs stay in gitignored `data/`.
+## Why this exists
 
-## Requirements
+Quantum mechanics and machine-learning math textbooks often print the answer and skip the derivation. Math Tutor Live is a local study desk for that gap: a stylus board on the left, a tutor pane on the right, and a voice model that can see the page.
 
-- Node.js 20+ (22 recommended)
-- A browser with a microphone. Chrome or Edge on Windows; Safari or Chrome on the tablet.
-- Optional: OpenAI key for live voice, OpenRouter key for real derivations, Mathpix for handwriting-to-LaTeX.
+It is built for relearning **linear algebra, calculus, probability, optimization, and quantum mechanics** by writing the steps yourself. The tutor is instructed to stay Socratic: point at your line, pose one blank, wait, hint only when you are stuck, and show a plot when a picture helps.
 
-No API keys are required to open the UI. Missing keys show a banner; derivations fall back to a built-in particle-in-a-box walkthrough.
+<p align="center">
+  <img src="docs/assets/screenshot-split-ui.png" alt="Split UI: stylus board, fill-in step, and particle-in-a-box plot" width="920" />
+</p>
 
-## Setup on Windows
+## Features
 
-1. Install [Node.js LTS](https://nodejs.org/).
-2. In this folder:
+- **Stylus board.** Custom canvas with pen, eraser, pressure, palm rejection, and multiple pages. No tldraw license key.
+- **Split tutor pane.** KaTeX derivations, live transcript, textbook upload, saved sessions, and a weak-topic progress list.
+- **GPT-Live voice.** `gpt-live-1.2` over WebRTC. The board is shared as canvas video so the model can see your writing. Full duplex: you can interrupt.
+- **Hands-on tools.** The voice backend drives the app: pointing, blanks, hints, demo ink, plots, SymPy checks, page switches, textbook jumps, practice problems, and topic tracking.
+- **Local textbooks.** Upload a PDF at runtime. Text is extracted, chunked, and retrieved so the tutor can match the book's problem and notation.
+- **Works without keys.** Missing keys show a banner. Demo mode and the Dev tools panel exercise the UI with mocked particle-in-a-box output.
 
-```bat
-copy .env.example .env
-notepad .env
+## Screenshots
+
+| Pointing + fill-in-the-blank | Particle in a box |
+| --- | --- |
+| ![Orange circle on the handwritten wave and a KaTeX blank step](docs/assets/screenshot-pointing-blank.png) | ![Particle-in-a-box plot with n and L sliders](docs/assets/screenshot-plot-particle.png) |
+
+| 2×2 eigenvector visualizer | Dev tools (no API keys) |
+| --- | --- |
+| ![Editable 2×2 matrix with eigenvector arrows](docs/assets/screenshot-plot-eigen.png) | ![Dev tools buttons for each tutor tool](docs/assets/screenshot-dev-tools.png) |
+
+<p align="center">
+  <img src="docs/assets/demo-draw-check-point.gif" alt="Draw a stroke, check the work, then open the demo pointing view" width="800" />
+</p>
+
+## Architecture
+
+```mermaid
+flowchart LR
+  tablet["Tablet or desktop browser<br/>stylus canvas + tutor pane"]
+  live["GPT-Live WebRTC<br/>audio, board video, tool calls"]
+  api["Local Node backend"]
+  token["Short-lived session token<br/>OpenAI key stays on the server"]
+  orouter["OpenRouter<br/>derive_step / check_work"]
+  sympy["SymPy sidecar<br/>python/sympy_worker.py"]
+  pdf["PDF retrieval<br/>gitignored data/"]
+  sess["Sessions<br/>browser IndexedDB"]
+
+  tablet -->|"SDP offer + canvas stream"| api
+  api --> token
+  api -->|"POST /v1/live/sessions"| live
+  live -->|"function calls"| tablet
+  tablet -->|"POST /api/tools/execute"| api
+  api --> orouter
+  api --> sympy
+  api --> pdf
+  tablet --> sess
+```
+
+GPT-Live uses the unified WebRTC interface: the browser never receives `OPENAI_API_KEY`. `POST /api/token` mints a 10-minute HMAC token; `POST /api/session` exchanges the SDP offer with OpenAI on the server.
+
+## GPT-Live tools
+
+These functions are declared in `server/tools.ts` and applied in the browser.
+
+| Tool | What it does |
+| --- | --- |
+| `derive_step` | Next LaTeX steps, or a full solution only when unlocked and asked. |
+| `check_work` | Finds the first wrong line and can point at it. |
+| `search_textbook` | Retrieves uploaded textbook excerpts. |
+| `annotate_board` | Places a short margin note, hint, or check-mark. |
+| `point_at` / `highlight_region` | Circles, underlines, arrows, or highlights a region or handwritten line. |
+| `clear_highlights` | Clears pointing marks. |
+| `pose_step` | Shows a KaTeX step with a `\square` blank and marks an answer zone. |
+| `evaluate_answer` | Checks the blank with SymPy when available. |
+| `give_hint` | Graduated hints after a wrong attempt or a pause. |
+| `lock_full_solution` | Locks or unlocks **Full solution**. |
+| `demo_write` / `demo_erase` | Tutor writes a short expression in orange strokes, then erases it. |
+| `show_plot` | Particle in a box, harmonic oscillator, 2×2 eigenvectors, or a generic expression. |
+| `sympy_check` | Equivalence, simplify, solve, differentiate, integrate. |
+| `switch_page` | Moves around the multi-page board. |
+| `open_textbook` | Opens the PDF viewer at a page or matched problem. |
+| `new_practice_problem` | Generates a problem for a topic and difficulty. |
+| `track_topic` | Records weak topics for the Progress view. |
+
+## Quick start
+
+Requirements: Node.js 20+, Python 3 for SymPy, and a browser with a microphone.
+
+```bash
+git clone https://github.com/goyanx/math-tutor-live.git
+cd math-tutor-live
+cp .env.example .env
+```
+
+Edit `.env` and set at least:
+
+```bash
+OPENAI_API_KEY=...
+OPENROUTER_API_KEY=...
+```
+
+Then:
+
+```bash
 npm install
+pip install -r requirements.txt
 npm run dev
 ```
 
-3. Optional exact algebra checks:
-
-```bat
-pip install -r requirements.txt
-```
-
-4. Open [http://localhost:3000](http://localhost:3000).
-
-Fill in `.env`:
+Open [http://localhost:3000](http://localhost:3000).
 
 | Variable | Purpose |
 | --- | --- |
 | `OPENAI_API_KEY` | GPT-Live voice. Never sent to the browser. |
-| `OPENAI_LIVE_MODEL` | Default `gpt-live-1.2`. Use `gpt-live-1.1` if 1.2 is unavailable on your project. |
-| `OPENAI_BACKEND_MODEL` | Responses model GPT-Live uses to call tools. Default `gpt-6-luna`. |
-| `OPENROUTER_API_KEY` | Stronger reasoning model for rigorous LaTeX. |
+| `OPENAI_LIVE_MODEL` | Default `gpt-live-1.2`. |
+| `OPENAI_BACKEND_MODEL` | Responses model that calls tools. Default `gpt-6-luna`. |
+| `OPENROUTER_API_KEY` | Reasoning model for rigorous LaTeX. |
 | `OPENROUTER_MODEL` | Default `anthropic/claude-sonnet-4.5`. |
-| `MATHPIX_APP_ID` / `MATHPIX_APP_KEY` | Optional handwriting OCR upgrade. |
-| `HTTPS=1` | Self-signed HTTPS for tablet microphone access. |
-| `PYTHON_BIN` | Python used for the SymPy sidecar. Default `python3`. |
+| `MATHPIX_APP_ID` / `MATHPIX_APP_KEY` | Optional handwriting-to-LaTeX. |
+| `PYTHON_BIN` | Python for the SymPy sidecar. Default `python3`. |
+| `HTTPS=1` | Self-signed HTTPS so a tablet can use the microphone on the LAN. |
+| `VOICE_PROVIDER=realtime` | Optional fallback to the older Realtime API. |
 
-`VOICE_PROVIDER=realtime` switches to the older Realtime API (`OPENAI_REALTIME_MODEL`, default `gpt-realtime-2.1`) and mints an OpenAI ephemeral client secret. GPT-Live is the default.
+On Windows PowerShell, set HTTPS with `$env:HTTPS="1"` before `npm run dev`.
 
-## GPT-Live and keys
+## Demo mode without keys
 
-GPT-Live-1.2 shipped on 18 Dec 2026 and is available on the OpenAI API (`POST /v1/live/sessions`) with audio, text, and live video.
+No API keys are required to open the UI.
 
-The browser never sees `OPENAI_API_KEY`:
+- [http://localhost:3000/?demo=1](http://localhost:3000/?demo=1) loads a mocked particle-in-a-box session: pointing, a blank step, and the plot.
+- The **Dev tools** panel can fire each tool by hand.
+- Derivations fall back to the built-in walkthrough until `OPENROUTER_API_KEY` is set.
+- If Python or SymPy is missing, `evaluate_answer` uses a normalized string check.
 
-1. `POST /api/token` mints a short-lived HMAC session token (10 minutes).
-2. The browser creates a WebRTC offer and `POST /api/session` with that token.
-3. The server calls OpenAI with the real key and returns only the SDP answer.
+## Tablet tips
 
-That is the official GPT-Live unified interface. The older Realtime ephemeral-key flow is kept as a fallback.
+The server binds to `0.0.0.0` and prints LAN URLs such as `http://192.168.1.20:3000`.
 
-## Tablet over LAN
+Browsers allow the microphone only on **HTTPS** or **localhost**. For a tablet:
 
-The dev server binds to `0.0.0.0`. After `npm run dev`, the console prints LAN URLs such as `http://192.168.1.20:3000`.
-
-Browsers only allow microphone access on **HTTPS** or **localhost**. A tablet opening `http://192.168.x.x:3000` will load the board, but voice will fail until you use HTTPS:
-
-```bat
-set HTTPS=1
-npm run dev
+```bash
+HTTPS=1 npm run dev
 ```
 
-On PowerShell:
+Open `https://<lan-ip>:3000` and accept the self-signed certificate. Keep the computer and tablet on the same Wi-Fi. Allow Node through the firewall on private networks. The layout stacks on narrower screens. Palm rejection prefers the pen and ignores touch while the pen is down.
 
-```powershell
-$env:HTTPS="1"
-npm run dev
+## Project structure
+
+```text
+server/           Express API, GPT-Live session minting, tools, PDF retrieval
+src/              React UI: canvas, tutor pane, plots, voice client
+python/           SymPy stdin/stdout worker
+tests/            Token, OpenRouter mock, PDF, KaTeX, tools, SymPy
+docs/assets/      README banner, screenshots, demo GIF
+data/             Runtime uploads and progress (gitignored except .gitkeep)
 ```
 
-Then open `https://192.168.x.x:3000` on the tablet and accept the self-signed certificate warning. Keep the Windows PC and tablet on the same Wi-Fi. Allow Node through Windows Firewall for private networks if the tablet cannot connect.
+Useful scripts: `npm run dev`, `npm test`, `npm run build`, `npm start`.
 
-USB tethering or a stylus-capable tablet browser both work; the layout stacks on narrower screens.
+## Privacy
 
-## Textbooks
+- API keys stay in `.env` on the machine running the server.
+- Textbook PDFs and extracted chunks stay in gitignored `data/uploads` and `data/textbooks`.
+- Weak-topic progress is stored in gitignored `data/progress.json`.
+- Study sessions (canvas, transcript, derivations) stay in the browser's IndexedDB.
+- Live voice sends microphone audio and board video to OpenAI when you start a GPT-Live session.
 
-Upload PDFs at runtime from the tutor pane. Nothing is committed.
+## Roadmap
 
-Suggested sources (download yourself; do not put the files in git):
+These are not implemented yet:
 
-- Your QM textbook PDF
-- *Mathematics for Machine Learning* from [mml-book.github.io](https://mml-book.github.io)
-
-The server extracts text, chunks it, and retrieves excerpts so the tutor can match the book's problem and notation. Uploads live in `data/uploads` and `data/textbooks`.
-
-## Hands-on tools
-
-GPT-Live (and the Dev tools panel) can call:
-
-| Tool | What it does |
-| --- | --- |
-| `point_at` / `highlight_region` | Circle, underline, arrow, or highlight a board region or handwritten line. Marks use tutor orange and fade, or **Clear marks**. |
-| `pose_step` | Shows a KaTeX step with a `\square` blank and marks an answer zone on the canvas. |
-| `evaluate_answer` | Checks the typed or expected blank, using SymPy when the sidecar is available. |
-| `give_hint` | Graduated hints, only after a wrong attempt or a pause. |
-| `lock_full_solution` | Locks or unlocks **Full solution**. |
-| `demo_write` / `demo_erase` | Tutor writes a short expression in orange strokes, then erases it so the student can redo it. |
-| `show_plot` | Interactive plots: particle-in-a-box (`n`, `L`), harmonic oscillator, 2×2 eigenvectors, or a generic expression with sliders. |
-| `sympy_check` | Equivalence, simplify, solve, differentiate, integrate. |
-| `switch_page` | Move around the multi-page board. |
-| `open_textbook` | Opens the PDF viewer at a page or matched problem. |
-| `new_practice_problem` | Generates a problem for a topic and difficulty. |
-| `track_topic` | Records weak topics; the Progress view lists them. |
-
-Without API keys, use **Dev tools** or [http://localhost:3000/?demo=1](http://localhost:3000/?demo=1). The demo runs pointing, a fill-in-the-blank step, and the particle-in-a-box plot.
-
-## SymPy sidecar
-
-```bat
-pip install -r requirements.txt
-```
-
-The Node server starts `python/sympy_worker.py` and talks JSON over stdin/stdout. If Python or SymPy is missing, the app keeps running and `evaluate_answer` falls back to a normalized string check.
-
-## Using the tutor
-
-1. Write the problem or your attempt on the board.
-2. **Start voice** and talk, or use **Next step** / **Check my work**. **Full solution** unlocks after an attempt.
-3. Fill blanks in the answer box or the marked answer zone. Ask for a hint after a miss or a pause.
-4. Sessions autosave, including weak-topic progress.
-5. Demo layout: [http://localhost:3000/?demo=1](http://localhost:3000/?demo=1)
-
-Interrupt the tutor by speaking over it; GPT-Live is full duplex.
-
-## Scripts
-
-| Command | What it does |
-| --- | --- |
-| `npm run dev` | API + Vite UI on port 3000 |
-| `npm test` | Token, OpenRouter mock, PDF retrieval, LaTeX tests |
-| `npm run build` | Production frontend build |
-| `npm start` | Serve the production build |
-
-## Tests
-
-```bat
-npm test
-```
-
-Covered:
-
-- Token endpoint (missing key, mint, no key leak, Live session forwarding)
-- OpenRouter `derive_step` with a mocked HTTP client
-- PDF ingestion and retrieval
-- KaTeX rendering
-- Hands-on tool handlers (`point_at`, `pose_step`, plots, progress, …)
-- SymPy sidecar wrapper, including the missing-Python fallback
-
-## Limitations
-
-- Live GPT-Live calls need a real `OPENAI_API_KEY` with Live access. This repo was built and tested with mocks.
-- GPT-Live may misread small handwriting. Zoom in, write larger, or enable Mathpix.
-- The Responses backend model name (`OPENAI_BACKEND_MODEL`) must be one your OpenAI project can use.
-- Self-signed HTTPS is enough for a home LAN; it is not a public deployment setup.
-- Sessions are per browser profile, not synced across devices.
-- Optional Realtime fallback does not stream the board as GPT-Live video.
-- Demo ink uses a compact stroke font, so unusual LaTeX is simplified before it is written.
-- The PDF viewer jumps by page number; scanned PDFs still depend on the browser's viewer.
+- Stronger handwriting recognition without Mathpix
+- A public HTTPS deployment story beyond a home LAN
+- Richer demo ink for unusual LaTeX
 
 ## License
 
-MIT. The handwriting surface is original canvas code, not tldraw.
+[MIT](LICENSE). The handwriting surface is original canvas code, not tldraw.
