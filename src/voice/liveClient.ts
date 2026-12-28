@@ -8,6 +8,8 @@ export type LiveConnection = {
   close: () => Promise<void>;
   send: (event: Record<string, unknown>) => void;
   attachBoard: (canvas: HTMLCanvasElement) => Promise<void>;
+  micStream: MediaStream;
+  remoteStream: MediaStream | null;
 };
 
 export async function executeLiveTool(
@@ -76,8 +78,10 @@ export async function connectLive(opts: {
   });
 
   const pc = new RTCPeerConnection();
+  let remoteStream: MediaStream | null = null;
   pc.addEventListener("track", (event) => {
-    audioEl.srcObject = new MediaStream([event.track]);
+    remoteStream = new MediaStream([event.track]);
+    audioEl.srcObject = remoteStream;
     audioEl.play().catch(() => {
       handlers.onStatus("Tap the page to allow audio playback.");
     });
@@ -128,6 +132,10 @@ export async function connectLive(opts: {
   let boardTrack: MediaStreamTrack | null = null;
 
   return {
+    micStream: microphone,
+    get remoteStream() {
+      return remoteStream;
+    },
     send(event) {
       if (events.readyState === "open") events.send(JSON.stringify(event));
     },

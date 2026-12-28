@@ -13,6 +13,7 @@ import {
 } from "./canvas/engine";
 import { PlotPanel } from "./components/PlotPanel";
 import { renderLatexHtml, renderMixedHtml } from "./tutor/katex";
+import { readUiMode, writeUiMode, type UiMode } from "./tutor/mode";
 import { listSessions, saveSession } from "./tutor/sessions";
 import type {
   Annotation,
@@ -26,9 +27,21 @@ import type {
   TextbookView,
   TranscriptLine,
 } from "./types";
+import { mapVoiceCommand, spokenAnswerFromUtterance } from "./voice/commands";
+import { Orb, type OrbState } from "./voice/Orb";
+import { readOrbCorner, type OrbCorner } from "./voice/orbDock";
 import { connectLive, executeLiveTool, parseFunctionCall, type LiveConnection } from "./voice/liveClient";
 
 const DEMO = typeof window !== "undefined" && new URLSearchParams(window.location.search).has("demo");
+
+function orbState(error: boolean, thinking: boolean, liveOn: boolean, speaking: boolean, status: string): OrbState {
+  if (error) return "error";
+  if (thinking) return "thinking";
+  if (speaking) return "speaking";
+  if (liveOn) return "listening";
+  if (/connecting|minting|requesting/i.test(status)) return "connecting";
+  return "idle";
+}
 
 const DEMO_TOOLS: Array<{ name: string; args: Record<string, unknown> }> = [
   { name: "point_at", args: { lineIndex: 2, style: "circle", label: "this line" } },
@@ -43,6 +56,7 @@ const DEMO_TOOLS: Array<{ name: string; args: Record<string, unknown> }> = [
     },
   },
   { name: "show_plot", args: { preset: "particle_in_box", params: { n: 2, L: 1 } } },
+  { name: "close_plot", args: {} },
   { name: "demo_write", args: { latex: "kL=n\\pi", x: 48, y: 430 } },
   { name: "demo_erase", args: {} },
   { name: "give_hint", args: { force: true } },
@@ -60,12 +74,20 @@ const DEMO_TOOLS: Array<{ name: string; args: Record<string, unknown> }> = [
 ];
 
 export function App() {
+  const [mode, setMode] = useState<UiMode>(() =>
+    typeof window === "undefined" ? "voice" : DEMO ? "voice" : readUiMode(window.localStorage),
+  );
   const [health, setHealth] = useState<Health | null>(null);
   const [pages, setPages] = useState<Page[]>([emptyPage()]);
   const [pageIndex, setPageIndex] = useState(0);
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
   const [status, setStatus] = useState("Idle");
   const [liveOn, setLiveOn] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [thinking, setThinking] = useState(false);
+  const [orbError, setOrbError] = useState(false);
+  const [micStream, setMicStream] = useState<MediaStream | null>(null);
+  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [transcript, setTranscript] = useState<TranscriptLine[]>([]);
   const [derivations, setDerivations] = useState<Derivation[]>([]);
   const [problem, setProblem] = useState("Particle in a box: derive the energy levels.");
@@ -80,11 +102,18 @@ export function App() {
   const [textbookView, setTextbookView] = useState<TextbookView | null>(null);
   const [progress, setProgress] = useState<ProgressState | null>(null);
   const [lastActivity, setLastActivity] = useState(Date.now());
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [toastOpen, setToastOpen] = useState(true);
+  const [captionOpen, setCaptionOpen] = useState(false);
+  const [orbCorner, setOrbCorner] = useState<OrbCorner>(() =>
+    typeof window === "undefined" ? "br" : readOrbCorner(window.localStorage),
+  );
   const boardRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const liveRef = useRef<LiveConnection | null>(null);
   const lastSnap = useRef<string>("");
+  const commandTimer = useRef<number | null>(null);
   const transcriptRef = useRef(transcript);
   transcriptRef.current = transcript;
   const pagesRef = useRef(pages);
@@ -93,8 +122,11 @@ export function App() {
   pageIndexRef.current = pageIndex;
   const fillInRef = useRef(fillIn);
   fillInRef.current = fillIn;
+  const problemRef = useRef(problem);
+  problemRef.current = problem;
 
   const page = normalizePage(pages[pageIndex] ?? pages[0]);
+  const voiceMode = mode === "voice";
 
   const refreshMeta = useCallback(async () => {
     const [h, t, s, p] = await Promise.all([
@@ -262,6 +294,7 @@ export function App() {
         params: (ui.params as Record<string, number>) ?? {},
       });
     }
+    if (action === "close_plot") setPlot(null);
     if (action === "switch_page") {
       if (ui.switchAction === "new") {
         setPages((p) => [...p.map(normalizePage), emptyPage()]);
@@ -286,7 +319,10 @@ export function App() {
       setProblem(p.prompt);
     }
     if (action === "track_topic" && ui.progress) setProgress(ui.progress as ProgressState);
-    if (result.derivation) setDerivations((prev) => [...prev, result.derivation as Derivation]);
+    if (result.derivation) {
+      setDerivations((prev) => [...prev, result.derivation as Derivation]);
+      setCaptionOpen(false);
+    }
     if (action === "annotate_board" && result.annotation && boardRef.current) {
       const ann = result.annotation as { kind: Annotation["kind"]; text: string };
       updatePage((pg) => addAnnotationToPage(pg, boardRef.current!, ann.kind, ann.text));
@@ -315,17 +351,53 @@ export function App() {
   };
 
   const invokeTool = async (name: string, args: Record<string, unknown>) => {
-    const result = await runTool(name, args);
-    await applyUi(result);
-    return result;
+    const filled = { ...args };
+    if ((name === "derive_step" || name === "check_work") && !filled.problem) {
+      filled.problem = problemRef.current;
+    }
+    setThinking(true);
+    try {
+      const result = await runTool(name, filled);
+      await applyUi(result);
+      return result;
+    } finally {
+      setThinking(false);
+    }
+  };
+
+  const handleSpokenTurn = async (utterance: string) => {
+    const command = mapVoiceCommand(utterance);
+    if (command) {
+      if (command.name === "derive_step" && command.args.mode === "full" && fullLocked) {
+        appendTranscript("system", "Full solution stays locked until you try the current step.");
+        return;
+      }
+      await invokeTool(command.name, command.args);
+      return;
+    }
+    const spoken = spokenAnswerFromUtterance(utterance, Boolean(fillInRef.current && !fillInRef.current.solved));
+    if (spoken) {
+      await invokeTool("evaluate_answer", { answer: spoken, expected: fillInRef.current?.expected });
+    }
+  };
+
+  const scheduleSpokenTurn = () => {
+    if (commandTimer.current) window.clearTimeout(commandTimer.current);
+    commandTimer.current = window.setTimeout(() => {
+      const last = [...transcriptRef.current].reverse().find((line) => line.role === "user");
+      if (last?.text) void handleSpokenTurn(last.text);
+    }, 900);
   };
 
   const handleLiveEvent = async (event: Record<string, unknown>) => {
     const type = String(event.type ?? "");
     if (type === "session.input_transcript.delta") {
       appendTranscript("user", String(event.delta ?? ""));
+      setSpeaking(false);
+      scheduleSpokenTurn();
     } else if (type === "session.output_transcript.delta") {
       appendTranscript("assistant", String(event.delta ?? ""));
+      setSpeaking(true);
     } else if (type === "response.event") {
       const call = parseFunctionCall(event);
       if (call) {
@@ -358,7 +430,7 @@ export function App() {
           type: "session.commentary.append",
           event_id: crypto.randomUUID(),
           delegation_id: delegation.id,
-          content: String(result.spokenSummary || "Try the blank step on the board."),
+          content: String(result.spokenSummary || "Try the blank step on the board, or say the answer."),
         });
       }
     } else if (type === "error") {
@@ -373,16 +445,26 @@ export function App() {
         audioEl: audioRef.current,
         handlers: {
           onStatus: setStatus,
-          onReady: () => setLiveOn(true),
+          onReady: () => {
+            setLiveOn(true);
+            setSpeaking(false);
+          },
           onEvent: (ev) => {
             void handleLiveEvent(ev);
           },
         },
       });
       liveRef.current = conn;
+      setMicStream(conn.micStream);
+      setRemoteStream(conn.remoteStream);
+      setOrbError(false);
       if (boardRef.current) await conn.attachBoard(boardRef.current);
+      window.setTimeout(() => setRemoteStream(liveRef.current?.remoteStream ?? null), 400);
     } catch (err) {
       setLiveOn(false);
+      setOrbError(true);
+      setMicStream(null);
+      setRemoteStream(null);
       setStatus(err instanceof Error ? err.message : String(err));
     }
   };
@@ -391,18 +473,21 @@ export function App() {
     await liveRef.current?.close();
     liveRef.current = null;
     setLiveOn(false);
+    setSpeaking(false);
+    setMicStream(null);
+    setRemoteStream(null);
   };
 
-  const askTutor = async (mode: "next_step" | "full" | "check") => {
-    if (mode === "full" && fullLocked) {
+  const askTutor = async (askMode: "next_step" | "full" | "check") => {
+    if (askMode === "full" && fullLocked) {
       appendTranscript("system", "Full solution is locked until you attempt the current step.");
       return;
     }
     setBusy(true);
     try {
-      await invokeTool(mode === "check" ? "check_work" : "derive_step", {
+      await invokeTool(askMode === "check" ? "check_work" : "derive_step", {
         problem,
-        mode,
+        mode: askMode,
         userWork: transcript.filter((l) => l.role === "user").map((l) => l.text).join(" "),
       });
     } catch (err) {
@@ -423,6 +508,10 @@ export function App() {
         content: "The student finished a stroke on the board. Look at the latest board video before commenting.",
       });
     }
+  };
+
+  const undoStroke = () => {
+    updatePage((pg) => ({ ...pg, strokes: pg.strokes.slice(0, -1) }));
   };
 
   const uploadPdf = async (file: File) => {
@@ -449,19 +538,24 @@ export function App() {
     setProblem(s.title);
   };
 
+  const changeMode = (next: UiMode) => {
+    setMode(next);
+    setSettingsOpen(false);
+    if (!DEMO) writeUiMode(window.localStorage, next);
+  };
+
   const runScriptedDemo = async () => {
     setPages([
       seedDemoInk({
         ...emptyPage(),
-        annotations: [
-          { id: "ann-demo", kind: "hint", text: "ψ(0)=ψ(L)=0", x: 360, y: 18 },
-        ],
+        annotations: [{ id: "ann-demo", kind: "hint", text: "ψ(0)=ψ(L)=0", x: 360, y: 18 }],
       }),
     ]);
     await invokeTool("point_at", { lineIndex: 2, style: "circle", label: "wave in the well" });
     await invokeTool("pose_step", DEMO_TOOLS[2].args);
     await invokeTool("show_plot", { preset: "particle_in_box", params: { n: 2, L: 1 } });
-    setStatus("Demo: pointing + blank step + plot");
+    setStatus("Demo tutor: look at the circled line, fill the blank, and watch the plot.");
+    setCaptionOpen(false);
   };
 
   useEffect(() => {
@@ -481,111 +575,240 @@ export function App() {
   const missing = health?.missing ?? [];
   const latest = derivations[derivations.length - 1];
   const hintText = fillIn && fillIn.hintLevel > 0 ? fillIn.hints[Math.min(fillIn.hintLevel, fillIn.hints.length) - 1] : "";
-
-  const banner = useMemo(() => {
-    if (!health) return null;
+  const toastText = useMemo(() => {
+    if (!health || !toastOpen) return null;
     if (!missing.length && !health.mockAi) return null;
-    return (
-      <div className="banner">
-        {missing.length ? `Missing ${missing.join(" and ")}. The board still works. ` : ""}
-        {health.mockAi ? "Derivations use the built-in particle-in-a-box mock until OPENROUTER_API_KEY is set." : ""}
-        {!health.openai ? " Live voice needs OPENAI_API_KEY." : ""}
-        {health.sympy === false ? " SymPy sidecar is offline; algebra checks use a simpler fallback." : ""}
-      </div>
-    );
-  }, [health, missing]);
+    return [
+      missing.length ? `Missing ${missing.join(" and ")}.` : "",
+      health.mockAi ? "Demo derivations are on until keys are set." : "",
+      !health.openai ? "Live voice needs OPENAI_API_KEY." : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }, [health, missing, toastOpen]);
+
+  const board = (
+    <Board
+      page={page}
+      tool={tool}
+      color="#1b2430"
+      width={2.6}
+      onChange={(next) =>
+        setPages((prev) => {
+          const copy = prev.map(normalizePage);
+          copy[pageIndex] = normalizePage(next);
+          return copy;
+        })
+      }
+      onPenUp={onPenUp}
+      boardRef={boardRef}
+      overlayRef={overlayRef}
+    />
+  );
+
+  const blankCard = fillIn && (
+    <div className={voiceMode ? "blank-card" : "fill-in"}>
+      <strong>Your turn</strong>
+      <p>{fillIn.prompt}</p>
+      <div className="katex-block" dangerouslySetInnerHTML={{ __html: renderLatexHtml(fillIn.latex, true) }} />
+      <p className="muted">Write in the answer zone, or say the answer.</p>
+      {hintText && <p className="hint">Hint {fillIn.hintLevel}: {hintText}</p>}
+      {fillIn.lastAnswer && <p className="muted">{fillIn.solved ? "Correct." : `Last try: ${fillIn.lastAnswer}`}</p>}
+      {!voiceMode && (
+        <div className="row">
+          <input
+            value={typedAnswer}
+            placeholder="Type the blank"
+            onChange={(e) => {
+              setTypedAnswer(e.target.value);
+              setLastActivity(Date.now());
+            }}
+          />
+          <button onClick={() => void invokeTool("evaluate_answer", { answer: typedAnswer, expected: fillIn.expected })}>
+            Check answer
+          </button>
+          <button onClick={() => void invokeTool("give_hint", {})}>Hint</button>
+        </div>
+      )}
+    </div>
+  );
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div>
-          <strong>Math Tutor Live</strong>
-          <span className="muted"> stylus board + GPT-Live</span>
-        </div>
-        <div className="top-actions">
-          <button className={tool === "pen" ? "active" : ""} onClick={() => setTool("pen")}>Pen</button>
-          <button className={tool === "eraser" ? "active" : ""} onClick={() => setTool("eraser")}>Eraser</button>
-          <button onClick={() => { setPages((p) => [...p.map(normalizePage), emptyPage()]); setPageIndex(pages.length); }}>New page</button>
-          <button disabled={pageIndex === 0} onClick={() => setPageIndex((i) => i - 1)}>Prev</button>
-          <button disabled={pageIndex >= pages.length - 1} onClick={() => setPageIndex((i) => i + 1)}>Next</button>
-          <span className="muted">Page {pageIndex + 1}/{pages.length}</span>
-          <button onClick={() => void invokeTool("clear_highlights", {})}>Clear marks</button>
-          {!liveOn ? (
-            <button className="primary" onClick={() => void startLive()}>Start voice</button>
-          ) : (
-            <button className="danger" onClick={() => void stopLive()}>End voice</button>
-          )}
-        </div>
-      </header>
-      {banner}
-      <div className="status muted">{status}</div>
-      <main className="split">
-        <section className="pane board-pane">
-          <div className="board-stack">
-            <Board
-              page={page}
-              tool={tool}
-              color="#1b2430"
-              width={2.6}
-              onChange={(next) =>
-                setPages((prev) => {
-                  const copy = prev.map(normalizePage);
-                  copy[pageIndex] = normalizePage(next);
-                  return copy;
-                })
-              }
-              onPenUp={onPenUp}
-              boardRef={boardRef}
-              overlayRef={overlayRef}
-            />
-            {plot && <PlotPanel plot={plot} onChange={setPlot} onClose={() => setPlot(null)} />}
+    <div className={`app ${voiceMode ? "voice-mode" : "classic-mode"}`}>
+      {!voiceMode && (
+        <header className="topbar">
+          <div>
+            <strong>Math Tutor Live</strong>
+            <span className="muted"> classic mode</span>
           </div>
-        </section>
-        <section className="pane tutor-pane">
-          <label className="field">
-            Problem
-            <input value={problem} onChange={(e) => setProblem(e.target.value)} />
-          </label>
-          <div className="row">
-            <button disabled={busy} onClick={() => void askTutor("next_step")}>Next step</button>
-            <button disabled={busy} onClick={() => void askTutor("check")}>Check my work</button>
-            <button disabled={busy || fullLocked} onClick={() => void askTutor("full")}>
-              {fullLocked ? "Full solution locked" : "Full solution"}
-            </button>
+          <div className="top-actions">
+            <button className={tool === "pen" ? "active" : ""} onClick={() => setTool("pen")}>Pen</button>
+            <button className={tool === "eraser" ? "active" : ""} onClick={() => setTool("eraser")}>Eraser</button>
+            <button onClick={() => { setPages((p) => [...p.map(normalizePage), emptyPage()]); setPageIndex(pages.length); }}>New page</button>
+            <button disabled={pageIndex === 0} onClick={() => setPageIndex((i) => i - 1)}>Prev</button>
+            <button disabled={pageIndex >= pages.length - 1} onClick={() => setPageIndex((i) => i + 1)}>Next</button>
+            <span className="muted">Page {pageIndex + 1}/{pages.length}</span>
+            <button onClick={() => void invokeTool("clear_highlights", {})}>Clear marks</button>
+            {!liveOn ? (
+              <button className="primary" onClick={() => void startLive()}>Start voice</button>
+            ) : (
+              <button className="danger" onClick={() => void stopLive()}>End voice</button>
+            )}
+            <button className="gear" onClick={() => setSettingsOpen(true)} aria-label="Settings">⚙</button>
           </div>
-          {fillIn && (
-            <div className="fill-in">
-              <h2>Your turn</h2>
-              <p>{fillIn.prompt}</p>
-              <div className="katex-block" dangerouslySetInnerHTML={{ __html: renderLatexHtml(fillIn.latex, true) }} />
-              <div className="row">
-                <input
-                  value={typedAnswer}
-                  placeholder="Type the blank, or write in the answer zone"
-                  onChange={(e) => {
-                    setTypedAnswer(e.target.value);
-                    setLastActivity(Date.now());
-                  }}
-                />
-                <button onClick={() => void invokeTool("evaluate_answer", { answer: typedAnswer, expected: fillIn.expected })}>
-                  Check answer
-                </button>
-                <button onClick={() => void invokeTool("give_hint", {})}>Hint</button>
-              </div>
-              {hintText && <p className="hint">Hint {fillIn.hintLevel}: {hintText}</p>}
-              {fillIn.lastAnswer && <p className="muted">{fillIn.solved ? "Correct." : `Last try: ${fillIn.lastAnswer}`}</p>}
+        </header>
+      )}
+
+      {voiceMode ? (
+        <main className="voice-stage">
+          {board}
+          <div className={`ink-pill ${orbCorner === "bl" ? "pill-away" : ""}`}>
+            <button className={tool === "pen" ? "active" : ""} onClick={() => setTool("pen")}>Pen</button>
+            <button className={tool === "eraser" ? "active" : ""} onClick={() => setTool("eraser")}>Eraser</button>
+            <button onClick={undoStroke}>Undo</button>
+          </div>
+          <button className="gear voice-gear" onClick={() => setSettingsOpen(true)} aria-label="Settings">⚙</button>
+          <Orb
+            state={orbState(orbError, thinking, liveOn, speaking, status)}
+            micStream={micStream}
+            remoteStream={remoteStream}
+            simulate={DEMO}
+            onToggle={() => void (liveOn ? stopLive() : startLive())}
+            onCornerChange={setOrbCorner}
+          />
+          {blankCard}
+          {plot && (
+            <div className="plot-drawer">
+              <PlotPanel plot={plot} onChange={setPlot} onClose={() => setPlot(null)} />
             </div>
           )}
           {textbookView && (
-            <div className="pdf-pane">
+            <div className="pdf-drawer">
               <div className="row">
                 <strong>{textbookView.title} · p.{textbookView.page}</strong>
-                <button onClick={() => setTextbookView(null)}>Close textbook</button>
+                <button onClick={() => setTextbookView(null)}>Close</button>
               </div>
               <iframe title="textbook" src={`/api/textbooks/${textbookView.textbookId}/file#page=${textbookView.page}`} />
             </div>
           )}
-          <div className="upload-row">
+          {latest && (
+            <aside className={`caption-drawer ${captionOpen ? "open" : ""}`}>
+              <button onClick={() => setCaptionOpen((v) => !v)}>{captionOpen ? "Hide steps" : "Show steps"}</button>
+              {captionOpen && (
+                <div className="caption-body">
+                  {latest.steps.slice(0, 3).map((step, i) => (
+                    <div key={`${latest.id}-${i}`}>
+                      <strong>{step.title}</strong>
+                      {step.latex && <div dangerouslySetInnerHTML={{ __html: renderLatexHtml(step.latex, true) }} />}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </aside>
+          )}
+          {DEMO && !captionOpen && <div className="demo-caption">{status}</div>}
+        </main>
+      ) : (
+        <main className="split">
+          <section className="pane board-pane">
+            <div className="board-stack">
+              {board}
+              {plot && <PlotPanel plot={plot} onChange={setPlot} onClose={() => setPlot(null)} />}
+            </div>
+          </section>
+          <section className="pane tutor-pane">
+            <label className="field">
+              Problem
+              <input value={problem} onChange={(e) => setProblem(e.target.value)} />
+            </label>
+            <div className="row">
+              <button disabled={busy} onClick={() => void askTutor("next_step")}>Next step</button>
+              <button disabled={busy} onClick={() => void askTutor("check")}>Check my work</button>
+              <button disabled={busy || fullLocked} onClick={() => void askTutor("full")}>
+                {fullLocked ? "Full solution locked" : "Full solution"}
+              </button>
+            </div>
+            {blankCard}
+            {textbookView && (
+              <div className="pdf-pane">
+                <div className="row">
+                  <strong>{textbookView.title} · p.{textbookView.page}</strong>
+                  <button onClick={() => setTextbookView(null)}>Close textbook</button>
+                </div>
+                <iframe title="textbook" src={`/api/textbooks/${textbookView.textbookId}/file#page=${textbookView.page}`} />
+              </div>
+            )}
+            <div className="upload-row">
+              <label className="file-btn">
+                Upload textbook PDF
+                <input
+                  type="file"
+                  accept="application/pdf"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void uploadPdf(f);
+                    e.target.value = "";
+                  }}
+                />
+              </label>
+              <span className="muted">{books.length ? books.map((b) => b.title).join(", ") : "No textbooks yet"}</span>
+            </div>
+            <h2>Derivations</h2>
+            <div className="derivations">
+              {!latest && <p className="muted">Steps appear here as typeset LaTeX.</p>}
+              {latest && (
+                <article>
+                  {latest.steps.map((step, i) => (
+                    <div className="step" key={`${latest.id}-${i}`}>
+                      <h3>{i + 1}. <span dangerouslySetInnerHTML={{ __html: renderMixedHtml(step.title) }} /></h3>
+                      {step.latex && <div className="katex-block" dangerouslySetInnerHTML={{ __html: renderLatexHtml(step.latex, true) }} />}
+                      {step.explanation && <p dangerouslySetInnerHTML={{ __html: renderMixedHtml(step.explanation) }} />}
+                    </div>
+                  ))}
+                </article>
+              )}
+            </div>
+            <h2>Dev tools</h2>
+            <div className="dev-panel">
+              <button onClick={() => void runScriptedDemo()}>Scripted demo</button>
+              {DEMO_TOOLS.map((item) => (
+                <button key={item.name + JSON.stringify(item.args)} onClick={() => void invokeTool(item.name, item.args)}>
+                  {item.name}
+                </button>
+              ))}
+            </div>
+            <h2>Transcript</h2>
+            <div className="transcript">
+              {transcript.map((line) => (
+                <p key={line.id} className={`tr ${line.role}`}>
+                  <strong>{line.role}: </strong>
+                  {line.text}
+                </p>
+              ))}
+            </div>
+            <h2>Sessions</h2>
+            <div className="sessions">
+              {sessions.slice(0, 6).map((s) => (
+                <button key={s.id} onClick={() => resume(s)}>
+                  {s.title} · {new Date(s.updatedAt).toLocaleString()}
+                </button>
+              ))}
+            </div>
+          </section>
+        </main>
+      )}
+
+      {settingsOpen && (
+        <div className="settings-sheet">
+          <div className="settings-card">
+            <div className="row">
+              <strong>Settings</strong>
+              <button onClick={() => setSettingsOpen(false)}>Close</button>
+            </div>
+            <label className="field">
+              Problem
+              <input value={problem} onChange={(e) => setProblem(e.target.value)} />
+            </label>
             <label className="file-btn">
               Upload textbook PDF
               <input
@@ -598,62 +821,21 @@ export function App() {
                 }}
               />
             </label>
-            <span className="muted">{books.length ? books.map((b) => b.title).join(", ") : "No textbooks yet"}</span>
+            <div className="row">
+              <button className={mode === "voice" ? "active" : ""} onClick={() => changeMode("voice")}>Voice mode</button>
+              <button className={mode === "classic" ? "active" : ""} onClick={() => changeMode("classic")}>Classic mode</button>
+            </div>
+            <p className="muted">You can also just say the problem. The tutor can read it from the board.</p>
           </div>
-          <h2>Derivations</h2>
-          <div className="derivations">
-            {!latest && <p className="muted">Steps appear here as typeset LaTeX.</p>}
-            {latest && (
-              <article>
-                <div className="muted">{latest.source}</div>
-                <div dangerouslySetInnerHTML={{ __html: renderMixedHtml(latest.problem) }} />
-                {latest.steps.map((step, i) => (
-                  <div className="step" key={`${latest.id}-${i}`}>
-                    <h3>{i + 1}. <span dangerouslySetInnerHTML={{ __html: renderMixedHtml(step.title) }} /></h3>
-                    {step.latex && <div className="katex-block" dangerouslySetInnerHTML={{ __html: renderLatexHtml(step.latex, true) }} />}
-                    {step.explanation && <p dangerouslySetInnerHTML={{ __html: renderMixedHtml(step.explanation) }} />}
-                  </div>
-                ))}
-              </article>
-            )}
-          </div>
-          <h2>Progress</h2>
-          <div className="progress">
-            {!progress?.topics.length && <p className="muted">Weak topics will show up here.</p>}
-            {progress?.topics.map((t) => (
-              <p key={t.topic} className={t.weak ? "weak" : ""}>
-                {t.topic}: {t.correct}/{t.attempts} {t.weak ? "· revisit" : ""}
-              </p>
-            ))}
-          </div>
-          <h2>Dev tools</h2>
-          <div className="dev-panel">
-            <button onClick={() => void runScriptedDemo()}>Scripted demo</button>
-            {DEMO_TOOLS.map((item) => (
-              <button key={item.name + JSON.stringify(item.args)} onClick={() => void invokeTool(item.name, item.args)}>
-                {item.name}
-              </button>
-            ))}
-          </div>
-          <h2>Transcript</h2>
-          <div className="transcript">
-            {transcript.map((line) => (
-              <p key={line.id} className={`tr ${line.role}`}>
-                <strong>{line.role}: </strong>
-                {line.text}
-              </p>
-            ))}
-          </div>
-          <h2>Sessions</h2>
-          <div className="sessions">
-            {sessions.slice(0, 6).map((s) => (
-              <button key={s.id} onClick={() => resume(s)}>
-                {s.title} · {new Date(s.updatedAt).toLocaleString()}
-              </button>
-            ))}
-          </div>
-        </section>
-      </main>
+        </div>
+      )}
+
+      {toastText && !settingsOpen && (
+        <div className="toast">
+          <span>{toastText}</span>
+          <button onClick={() => setToastOpen(false)}>Dismiss</button>
+        </div>
+      )}
       <audio ref={audioRef} autoPlay />
     </div>
   );

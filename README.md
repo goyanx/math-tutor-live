@@ -19,18 +19,19 @@
 
 ## Why this exists
 
-Quantum mechanics and machine-learning math textbooks often print the answer and skip the derivation. Math Tutor Live is a local study desk for that gap: a stylus board on the left, a tutor pane on the right, and a voice model that can see the page.
+Quantum mechanics and machine-learning math textbooks often print the answer and skip the derivation. Math Tutor Live is a local study desk for that gap: a full-screen stylus board, a small voice orb in the corner, and a tutor that can see the page.
 
 It is built for relearning **linear algebra, calculus, probability, optimization, and quantum mechanics** by writing the steps yourself. The tutor is instructed to stay Socratic: point at your line, pose one blank, wait, hint only when you are stuck, and show a plot when a picture helps.
 
 <p align="center">
-  <img src="docs/assets/screenshot-split-ui.png" alt="Split UI: stylus board, fill-in step, and particle-in-a-box plot" width="920" />
+  <img src="docs/assets/screenshot-voice-desktop.png" alt="Voice mode: full-screen board, pointing, blank card, plot, and corner orb" width="920" />
 </p>
 
 ## Features
 
+- **Voice mode by default.** The board fills the screen. One small corner orb starts and stops the tutor. Pen, eraser, and undo sit in a tiny pill. Setup lives behind a gear.
 - **Stylus board.** Custom canvas with pen, eraser, pressure, palm rejection, and multiple pages. No tldraw license key.
-- **Split tutor pane.** KaTeX derivations, live transcript, textbook upload, saved sessions, and a weak-topic progress list.
+- **Classic mode.** The earlier split pane, with derivations, transcript, and tool buttons, stays available from Settings.
 - **GPT-Live voice.** `gpt-live-1.2` over WebRTC. The board is shared as canvas video so the model can see your writing. Full duplex: you can interrupt.
 - **Hands-on tools.** The voice backend drives the app: pointing, blanks, hints, demo ink, plots, SymPy checks, page switches, textbook jumps, practice problems, and topic tracking.
 - **Local textbooks.** Upload a PDF at runtime. Text is extracted, chunked, and retrieved so the tutor can match the book's problem and notation.
@@ -38,16 +39,16 @@ It is built for relearning **linear algebra, calculus, probability, optimization
 
 ## Screenshots
 
-| Pointing + fill-in-the-blank | Particle in a box |
+| Tablet voice mode | Pointing + fill-in-the-blank |
 | --- | --- |
-| ![Orange circle on the handwritten wave and a KaTeX blank step](docs/assets/screenshot-pointing-blank.png) | ![Particle-in-a-box plot with n and L sliders](docs/assets/screenshot-plot-particle.png) |
+| ![Voice mode at tablet size](docs/assets/screenshot-voice-tablet.png) | ![Orange circle on the handwritten wave and a KaTeX blank step](docs/assets/screenshot-pointing-blank.png) |
 
 | 2×2 eigenvector visualizer | Dev tools (no API keys) |
 | --- | --- |
 | ![Editable 2×2 matrix with eigenvector arrows](docs/assets/screenshot-plot-eigen.png) | ![Dev tools buttons for each tutor tool](docs/assets/screenshot-dev-tools.png) |
 
 <p align="center">
-  <img src="docs/assets/demo-draw-check-point.gif" alt="Draw a stroke, check the work, then open the demo pointing view" width="800" />
+  <img src="docs/assets/demo-voice-mode.gif" alt="Voice-mode demo with the corner orb" width="800" />
 </p>
 
 ## Architecture
@@ -94,6 +95,7 @@ These functions are declared in `server/tools.ts` and applied in the browser.
 | `lock_full_solution` | Locks or unlocks **Full solution**. |
 | `demo_write` / `demo_erase` | Tutor writes a short expression in orange strokes, then erases it. |
 | `show_plot` | Particle in a box, harmonic oscillator, 2×2 eigenvectors, or a generic expression. |
+| `close_plot` | Closes the plot overlay. |
 | `sympy_check` | Equivalence, simplify, solve, differentiate, integrate. |
 | `switch_page` | Moves around the multi-page board. |
 | `open_textbook` | Opens the PDF viewer at a page or matched problem. |
@@ -145,8 +147,9 @@ On Windows PowerShell, set HTTPS with `$env:HTTPS="1"` before `npm run dev`.
 
 No API keys are required to open the UI.
 
-- [http://localhost:3000/?demo=1](http://localhost:3000/?demo=1) loads a mocked particle-in-a-box session: pointing, a blank step, and the plot.
-- The **Dev tools** panel can fire each tool by hand.
+- [http://localhost:3000/?demo=1](http://localhost:3000/?demo=1) opens voice mode with a scripted tutor: pointing, a blank card, the plot overlay, and a simulated orb.
+- Classic mode, behind the gear, still has the **Dev tools** panel for firing each tool by hand.
+- Say things like “check my work”, “next step”, “new page”, or “show the full solution”. A blank can be answered by writing in the answer zone or saying the answer.
 - Derivations fall back to the built-in walkthrough until `OPENROUTER_API_KEY` is set.
 - If Python or SymPy is missing, `evaluate_answer` uses a normalized string check.
 
@@ -180,6 +183,7 @@ Useful scripts: `npm run dev`, `npm test`, `npm run build`, `npm start`.
 - API keys stay in `.env` on the machine running the server.
 - Textbook PDFs and extracted chunks stay in gitignored `data/uploads` and `data/textbooks`.
 - Weak-topic progress is stored in gitignored `data/progress.json`.
+- Voice mode, Classic mode, and the orb corner are remembered in `localStorage`.
 - Study sessions (canvas, transcript, derivations) stay in the browser's IndexedDB.
 - Live voice sends microphone audio and board video to OpenAI when you start a GPT-Live session.
 
@@ -193,4 +197,4 @@ These are not implemented yet:
 
 ## License
 
-[MIT](LICENSE). The handwriting surface is original canvas code, not tldraw.
+[MIT](LICENSE). The handwriting surface is original canvas code, not tldraw. Orb adapted from goyanx/demerzel-chat.
