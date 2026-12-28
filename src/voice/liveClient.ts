@@ -10,6 +10,34 @@ export type LiveConnection = {
   attachBoard: (canvas: HTMLCanvasElement) => Promise<void>;
 };
 
+export async function executeLiveTool(
+  name: string,
+  args: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+) {
+  const res = await fetch("/api/tools/execute", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, arguments: args, ...extra }),
+  });
+  return res.json();
+}
+
+export function parseFunctionCall(event: Record<string, unknown>): { name: string; args: Record<string, unknown>; callId: string } | null {
+  if (event.type !== "response.event") return null;
+  const inner = event.event as Record<string, unknown> | undefined;
+  if (inner?.type !== "response.output_item.done") return null;
+  const item = inner.item as Record<string, unknown> | undefined;
+  if (item?.type !== "function_call") return null;
+  let args: Record<string, unknown> = {};
+  try {
+    args = JSON.parse(String(item.arguments ?? "{}"));
+  } catch {
+    args = {};
+  }
+  return { name: String(item.name ?? ""), args, callId: String(item.call_id ?? "") };
+}
+
 async function waitForIce(pc: RTCPeerConnection) {
   if (pc.iceGatheringState === "complete") return;
   await new Promise<void>((resolve, reject) => {

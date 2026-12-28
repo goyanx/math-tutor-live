@@ -66,6 +66,10 @@ export async function listTextbooks(dataDir: string): Promise<TextbookRecord[]> 
   return books;
 }
 
+export function textbookPdfPath(dataDir: string, id: string): string {
+  return path.join(dataDir, "uploads", `${id}.pdf`);
+}
+
 export async function ingestPlainText(opts: {
   dataDir: string;
   filename: string;

@@ -4,7 +4,10 @@ import multer from "multer";
 import { publicStatus, type AppConfig } from "./config.ts";
 import { renderLatex, renderMixedMarkdown } from "./latex.ts";
 import { createLiveSession, mintRealtimeClientSecret } from "./liveSession.ts";
-import { ensureDataDirs, ingestPdf, listTextbooks } from "./pdf.ts";
+import { ensureDataDirs, ingestPdf, listTextbooks, textbookPdfPath } from "./pdf.ts";
+import { loadProgress } from "./progress.ts";
+import { setPythonBin, sympyAvailable } from "./sympy.ts";
+import { readFile } from "node:fs/promises";
 import { retrieveChunks } from "./retrieval.ts";
 import { PARTICLE_IN_BOX } from "./sampleDerivation.ts";
 import { mintSessionToken, readBearer, verifySessionToken } from "./tokens.ts";
@@ -35,6 +38,7 @@ function requireToken(config: AppConfig) {
 export async function createApp(deps: AppDeps): Promise<Express> {
   const { config } = deps;
   const fetchImpl = deps.fetchImpl ?? fetch;
+  setPythonBin(config.pythonBin);
   await ensureDataDirs(config.dataDir);
 
   const app = express();
@@ -42,10 +46,11 @@ export async function createApp(deps: AppDeps): Promise<Express> {
   app.use(cors());
   app.use(express.json({ limit: "12mb" }));
 
-  app.get("/api/health", (_req, res) => {
+  app.get("/api/health", async (_req, res) => {
     res.json({
       ok: true,
       ...publicStatus(config),
+      sympy: await sympyAvailable(),
     });
   });
 
@@ -206,6 +211,20 @@ export async function createApp(deps: AppDeps): Promise<Express> {
         error: err instanceof Error ? err.message : "Could not read that PDF.",
       });
     }
+  });
+
+  app.get("/api/textbooks/:id/file", async (req, res) => {
+    try {
+      const buf = await readFile(textbookPdfPath(config.dataDir, String(req.params.id)));
+      res.setHeader("Content-Type", "application/pdf");
+      res.send(buf);
+    } catch {
+      res.status(404).json({ error: "Textbook PDF not found." });
+    }
+  });
+
+  app.get("/api/progress", async (_req, res) => {
+    res.json(await loadProgress(config.dataDir));
   });
 
   app.get("/api/textbooks/search", async (req, res) => {

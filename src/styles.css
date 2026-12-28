@@ -40,6 +40,10 @@ button:disabled { opacity: 0.5; cursor: default; }
 .split { display: grid; grid-template-columns: 1.15fr 0.85fr; min-height: 0; flex: 1; overflow: hidden; }
 .pane { min-height: 0; min-width: 0; }
 .board-pane { background: #2a241c; padding: 10px; height: 100%; overflow: hidden; }
+.board-stack { display: flex; flex-direction: column; height: 100%; gap: 8px; }
+.board-stack .board-wrap { flex: 1; min-height: 0; }
+.board-stack .plot-panel { flex: 0 0 auto; max-height: 38%; overflow: auto; }
+.plot-panel .sliders { flex-direction: row; flex-wrap: wrap; align-items: center; }
 .board-wrap { position: relative; width: 100%; height: 100%; border-radius: 10px; overflow: hidden; }
 .board-canvas, .board-overlay {
   position: absolute; inset: 0; width: 100%; height: 100%;
@@ -70,6 +74,20 @@ h2 { font-size: 15px; margin: 16px 0 8px; color: var(--accent); }
 .tr.assistant { color: #e9f6d8; }
 .tr.system { color: #f3e0b5; }
 .sessions button { text-align: left; }
+.fill-in, .plot-panel, .pdf-pane, .dev-panel, .progress {
+  background: #1b2531; border-radius: 10px; padding: 10px; margin: 8px 0;
+}
+.fill-in input, .plot-panel input, .matrix-edit input {
+  background: #16202b; color: #eef3f8; border: 1px solid #46586c; border-radius: 8px; padding: 6px 8px;
+}
+.plot-canvas { width: 100%; height: 150px; object-fit: contain; border-radius: 8px; background: #1b2531; }
+.sliders, .matrix-edit { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.matrix-edit { display: grid; grid-template-columns: 1fr 1fr; }
+.pdf-pane iframe { width: 100%; height: 280px; border: 0; background: #fff; }
+.dev-panel { display: flex; flex-wrap: wrap; gap: 6px; }
+.hint { color: #f3e0b5; }
+.weak { color: #fb7185; }
+.muted-btn { margin-top: 8px; }
 
 @media (max-width: 900px) {
   .split { grid-template-columns: 1fr; grid-template-rows: 55vh 1fr; }
