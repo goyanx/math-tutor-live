@@ -88,9 +88,14 @@ export function Board({
     const pt = canvasPoint(canvas, ev.nativeEvent);
     liveRef.current = {
       id: uid("stroke"),
-      tool: ev.button === 5 || tool === "eraser" ? "eraser" : "pen",
+      tool: ev.button === 5 || (ev.buttons & 32) !== 0 || tool === "eraser" ? "eraser" : "pen",
       color,
-      width: strokeWidth(width, ev.pressure, ev.pointerType, ev.button === 5 || tool === "eraser" ? "eraser" : "pen"),
+      width: strokeWidth(
+        width,
+        ev.pressure,
+        ev.pointerType,
+        ev.button === 5 || (ev.buttons & 32) !== 0 || tool === "eraser" ? "eraser" : "pen",
+      ),
       points: [pt],
     };
     redrawBoard(canvas, pageRef.current, liveRef.current);

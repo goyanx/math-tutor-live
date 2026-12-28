@@ -12,5 +12,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["server", "tests", "src/tutor/plots.ts"]
+  "include": ["server", "tests", "src/tutor/plots.ts", "src/tutor/mode.ts", "src/voice/commands.ts", "src/voice/orbDock.ts"]
 }

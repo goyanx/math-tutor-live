@@ -18,6 +18,7 @@ const UI_TOOLS = [
   "demo_write",
   "demo_erase",
   "show_plot",
+  "close_plot",
   "sympy_check",
   "switch_page",
   "open_textbook",
@@ -222,6 +223,12 @@ export const LIVE_TOOLS = [
   },
   {
     type: "function",
+    name: "close_plot",
+    description: "Close the plot overlay when the student is done looking at it.",
+    parameters: { type: "object", additionalProperties: false, properties: {} },
+  },
+  {
+    type: "function",
     name: "sympy_check",
     description: "Exact symbolic check: equiv, simplify, solve, diff, or integrate via the SymPy sidecar.",
     parameters: {
@@ -402,7 +409,12 @@ export async function executeTool(
   }
 
   if (name === "evaluate_answer") {
-    const answer = String(args.answer ?? ctx.answer ?? "");
+    const spoken = String(ctx.transcript ?? "")
+      .split("\n")
+      .reverse()
+      .find((line) => line.startsWith("user:"))
+      ?.replace(/^user:\s*/, "");
+    const answer = String(args.answer ?? ctx.answer ?? spoken ?? "");
     const expected = String(args.expected ?? ctx.expected ?? "");
     if (!answer.trim()) {
       return { ok: false, error: "No answer yet.", ui: { action: "evaluate_answer", correct: false } };
@@ -468,6 +480,10 @@ export async function executeTool(
       ui: { action: "demo_erase" },
       spokenSummary: "Your turn. Write the same expression.",
     };
+  }
+
+  if (name === "close_plot") {
+    return { ok: true, ui: { action: "close_plot" }, spokenSummary: "Plot closed." };
   }
 
   if (name === "show_plot") {
