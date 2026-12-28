@@ -31,6 +31,7 @@ export type AppConfig = {
   sessionSecret: string;
   mockAi: boolean;
   dataDir: string;
+  pythonBin: string;
 };
 
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
@@ -55,6 +56,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     sessionSecret: env("SESSION_SECRET") || randomBytes(32).toString("hex"),
     mockAi: flag("MOCK_AI"),
     dataDir: env("DATA_DIR", "data"),
+    pythonBin: env("PYTHON_BIN", "python3"),
   };
   return { ...config, ...overrides };
 }

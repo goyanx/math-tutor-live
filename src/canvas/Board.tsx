@@ -53,7 +53,7 @@ export function Board({
       c.style.height = `${h}px`;
     }
     redrawBoard(board, pageRef.current, liveRef.current);
-    drawAnnotations(overlay, pageRef.current.annotations);
+    drawAnnotations(overlay, pageRef.current.annotations, pageRef.current.answerZone);
   };
 
   useEffect(() => {
@@ -75,7 +75,7 @@ export function Board({
     const overlay = overlayRef.current;
     if (!board || !overlay) return;
     redrawBoard(board, page, liveRef.current);
-    drawAnnotations(overlay, page.annotations);
+    drawAnnotations(overlay, page.annotations, page.answerZone);
   }, [page, boardRef, overlayRef]);
 
   const pointerDown = (ev: PointerEvent<HTMLCanvasElement>) => {

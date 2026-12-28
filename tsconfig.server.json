@@ -12,5 +12,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["server", "tests"]
+  "include": ["server", "tests", "src/tutor/plots.ts"]
 }

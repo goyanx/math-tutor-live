@@ -6,20 +6,41 @@ export type Stroke = {
   color: string;
   width: number;
   points: Point[];
+  demo?: boolean;
 };
+
+export type AnnotationKind =
+  | "formula"
+  | "hint"
+  | "check"
+  | "cross"
+  | "circle"
+  | "underline"
+  | "arrow"
+  | "highlight";
 
 export type Annotation = {
   id: string;
-  kind: "formula" | "hint" | "check" | "cross";
+  kind: AnnotationKind;
   text: string;
   x: number;
   y: number;
+  w?: number;
+  h?: number;
+  x2?: number;
+  y2?: number;
+  color?: string;
+  fadeAt?: number;
 };
+
+export type AnswerZone = { x: number; y: number; w: number; h: number };
 
 export type Page = {
   id: string;
   strokes: Stroke[];
   annotations: Annotation[];
+  demoStrokes: Stroke[];
+  answerZone?: AnswerZone | null;
 };
 
 export type TranscriptLine = {
@@ -43,6 +64,43 @@ export type Derivation = {
   source: string;
 };
 
+export type FillInStep = {
+  prompt: string;
+  latex: string;
+  expected: string;
+  hints: string[];
+  hintLevel: number;
+  attempts: number;
+  solved: boolean;
+  lastAnswer?: string;
+};
+
+export type PlotState = {
+  preset: "particle_in_box" | "harmonic_oscillator" | "matrix_eigen" | "generic";
+  expression: string;
+  params: Record<string, number>;
+};
+
+export type TextbookView = {
+  textbookId: string;
+  title: string;
+  page: number;
+};
+
+export type TopicStat = {
+  topic: string;
+  attempts: number;
+  correct: number;
+  weak: boolean;
+  lastSeen: string;
+  notes: string[];
+};
+
+export type ProgressState = {
+  topics: TopicStat[];
+  updatedAt: string;
+};
+
 export type SavedSession = {
   id: string;
   title: string;
@@ -51,6 +109,8 @@ export type SavedSession = {
   pageIndex: number;
   transcript: TranscriptLine[];
   derivations: Derivation[];
+  fillIn?: FillInStep | null;
+  progress?: ProgressState | null;
 };
 
 export type Health = {
@@ -58,6 +118,7 @@ export type Health = {
   openai: boolean;
   openrouter: boolean;
   mathpix: boolean;
+  sympy?: boolean;
   mockAi: boolean;
   liveModel: string;
   backendModel: string;

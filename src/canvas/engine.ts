@@ -1,11 +1,24 @@
 import type { Annotation, Page, Point, Stroke } from "../types";
 
+export const TUTOR_INK = "#c2410c";
+export const POINT_COLOR = "#d9480f";
+
 export function uid(prefix = "id"): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
 export function emptyPage(): Page {
-  return { id: uid("page"), strokes: [], annotations: [] };
+  return { id: uid("page"), strokes: [], annotations: [], demoStrokes: [], answerZone: null };
+}
+
+export function normalizePage(page: Page): Page {
+  return {
+    ...emptyPage(),
+    ...page,
+    strokes: page.strokes ?? [],
+    annotations: page.annotations ?? [],
+    demoStrokes: page.demoStrokes ?? [],
+  };
 }
 
 export function strokeWidth(base: number, pressure: number, pointerType: string, tool: "pen" | "eraser" = "pen"): number {
@@ -82,32 +95,133 @@ export function redrawBoard(
   ictx.clearRect(0, 0, ink.width, ink.height);
   ictx.setTransform(dpr, 0, 0, dpr, 0, 0);
   for (const stroke of page.strokes) drawStroke(ictx, stroke);
+  for (const stroke of page.demoStrokes ?? []) drawStroke(ictx, stroke);
   if (live) drawStroke(ictx, live);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.drawImage(ink, 0, 0);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
-export function drawAnnotations(canvas: HTMLCanvasElement, annotations: Annotation[]) {
+export function drawAnnotations(
+  canvas: HTMLCanvasElement,
+  annotations: Annotation[],
+  answerZone?: Page["answerZone"],
+) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   const dpr = window.devicePixelRatio || 1;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const now = Date.now();
   for (const ann of annotations) {
+    if (ann.fadeAt && ann.fadeAt < now) continue;
     ctx.save();
-    ctx.font = "600 16px 'IBM Plex Sans', sans-serif";
-    const label =
-      ann.kind === "check" ? `✓ ${ann.text}` : ann.kind === "cross" ? `✗ ${ann.text}` : ann.text;
-    const pad = 8;
-    const w = Math.min(280, ctx.measureText(label).width + pad * 2);
-    ctx.fillStyle = ann.kind === "check" ? "rgba(46, 125, 80, 0.92)" : "rgba(28, 58, 92, 0.9)";
-    roundRect(ctx, ann.x, ann.y, w, 28, 6);
-    ctx.fill();
-    ctx.fillStyle = "#f7f1e3";
-    ctx.fillText(label, ann.x + pad, ann.y + 19, 264);
+    const color = ann.color || (ann.kind === "check" ? "#2e7d50" : POINT_COLOR);
+    if (ann.kind === "circle") {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(ann.x + (ann.w ?? 70) / 2, ann.y + (ann.h ?? 36) / 2, (ann.w ?? 70) / 2, (ann.h ?? 36) / 2, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (ann.kind === "underline") {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(ann.x, ann.y + (ann.h ?? 28));
+      ctx.lineTo(ann.x + (ann.w ?? 160), ann.y + (ann.h ?? 28));
+      ctx.stroke();
+    } else if (ann.kind === "highlight") {
+      ctx.fillStyle = "rgba(217, 72, 15, 0.18)";
+      ctx.fillRect(ann.x, ann.y, ann.w ?? 160, ann.h ?? 36);
+      ctx.strokeStyle = color;
+      ctx.strokeRect(ann.x, ann.y, ann.w ?? 160, ann.h ?? 36);
+    } else if (ann.kind === "arrow") {
+      const x2 = ann.x2 ?? ann.x + 50;
+      const y2 = ann.y2 ?? ann.y + 20;
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(ann.x, ann.y);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - 10, y2 - 6);
+      ctx.lineTo(x2 - 10, y2 + 6);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.font = "600 16px 'IBM Plex Sans', sans-serif";
+      const label =
+        ann.kind === "check" ? `✓ ${ann.text}` : ann.kind === "cross" ? `✗ ${ann.text}` : ann.text;
+      const pad = 8;
+      const w = Math.min(280, ctx.measureText(label).width + pad * 2);
+      ctx.fillStyle = ann.kind === "check" ? "rgba(46, 125, 80, 0.92)" : "rgba(28, 58, 92, 0.9)";
+      roundRect(ctx, ann.x, ann.y, w, 28, 6);
+      ctx.fill();
+      ctx.fillStyle = "#f7f1e3";
+      ctx.fillText(label, ann.x + pad, ann.y + 19, 264);
+    }
+    if (ann.text && (ann.kind === "circle" || ann.kind === "underline" || ann.kind === "highlight" || ann.kind === "arrow")) {
+      ctx.font = "600 13px 'IBM Plex Sans', sans-serif";
+      ctx.fillStyle = color;
+      ctx.fillText(ann.text, ann.x, Math.max(14, ann.y - 6));
+    }
     ctx.restore();
   }
+  if (answerZone) {
+    ctx.save();
+    ctx.strokeStyle = "#1d4ed8";
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 2;
+    ctx.strokeRect(answerZone.x, answerZone.y, answerZone.w, answerZone.h);
+    ctx.fillStyle = "rgba(29, 78, 216, 0.08)";
+    ctx.fillRect(answerZone.x, answerZone.y, answerZone.w, answerZone.h);
+    ctx.setLineDash([]);
+    ctx.font = "600 12px 'IBM Plex Sans', sans-serif";
+    ctx.fillStyle = "#1d4ed8";
+    ctx.fillText("answer zone", answerZone.x + 8, answerZone.y + 16);
+    ctx.restore();
+  }
+}
+
+export function strokeBounds(stroke: Stroke) {
+  const xs = stroke.points.map((p) => p.x);
+  const ys = stroke.points.map((p) => p.y);
+  return {
+    x: Math.min(...xs),
+    y: Math.min(...ys),
+    w: Math.max(12, Math.max(...xs) - Math.min(...xs)),
+    h: Math.max(12, Math.max(...ys) - Math.min(...ys)),
+  };
+}
+
+export function groupStrokeLines(page: Page): Array<{ lineIndex: number; strokeIndexes: number[]; x: number; y: number; w: number; h: number }> {
+  const items = page.strokes
+    .map((stroke, strokeIndex) => ({ stroke, strokeIndex, box: strokeBounds(stroke) }))
+    .filter((item) => item.stroke.tool === "pen")
+    .sort((a, b) => a.box.y - b.box.y);
+  const lines: Array<{ lineIndex: number; strokeIndexes: number[]; x: number; y: number; w: number; h: number }> = [];
+  for (const item of items) {
+    const last = lines[lines.length - 1];
+    if (last && Math.abs(item.box.y - last.y) < 28) {
+      last.strokeIndexes.push(item.strokeIndex);
+      const x2 = Math.max(last.x + last.w, item.box.x + item.box.w);
+      const y2 = Math.max(last.y + last.h, item.box.y + item.box.h);
+      last.x = Math.min(last.x, item.box.x);
+      last.y = Math.min(last.y, item.box.y);
+      last.w = x2 - last.x;
+      last.h = y2 - last.y;
+    } else {
+      lines.push({
+        lineIndex: lines.length,
+        strokeIndexes: [item.strokeIndex],
+        ...item.box,
+      });
+    }
+  }
+  return lines;
 }
 
 function drawGrid(ctx: CanvasRenderingContext2D, w: number, h: number) {
